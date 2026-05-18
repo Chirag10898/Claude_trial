@@ -1,0 +1,5 @@
+job_scraper/jobs.db
+job_scraper/jobs.db-shm
+job_scraper/jobs.db-wal
+__pycache__/
+*.pyc

@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job Scraper</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<div class="container">
+
+  <header>
+    <h1>Job Scraper</h1>
+    <p class="subtitle">Searches LinkedIn &amp; Indeed — already-seen jobs are hidden automatically</p>
+  </header>
+
+  <!-- Search form -->
+  <div class="card">
+    <div class="search-form">
+      <div class="form-group">
+        <label for="keywords">Keywords</label>
+        <input type="text" id="keywords" placeholder="e.g. data analyst, product manager" />
+      </div>
+      <div class="form-group">
+        <label for="location">Location</label>
+        <input type="text" id="location" placeholder="e.g. Singapore, Remote" />
+      </div>
+      <button class="btn-primary" id="searchBtn" onclick="doSearch()">Search</button>
+    </div>
+  </div>
+
+  <!-- Status -->
+  <div id="status" class="status hidden"></div>
+
+  <!-- Results -->
+  <section id="resultsSection" class="hidden">
+    <div class="toolbar">
+      <div class="filters">
+        <input type="text"   id="filterLang"   placeholder="Filter by language…"  oninput="applyFilters()" />
+        <input type="number" id="filterSalary" placeholder="Min salary (number)…" oninput="applyFilters()" min="0" />
+      </div>
+      <div class="actions">
+        <span id="count" class="count"></span>
+        <button class="btn-secondary" onclick="exportCsv()">Export CSV</button>
+        <button class="btn-danger"    onclick="resetSeen()">Reset Seen Jobs</button>
+      </div>
+    </div>
+
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Company</th>
+            <th>Location</th>
+            <th>Salary</th>
+            <th>Languages</th>
+            <th>Posted</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  let allJobs = [];
+  let filteredJobs = [];
+
+  // ── Search ─────────────────────────────────────────────────────────────────
+  async function doSearch() {
+    const keywords = document.getElementById("keywords").value.trim();
+    const location = document.getElementById("location").value.trim();
+
+    if (!keywords) { showStatus("Please enter keywords.", "error"); return; }
+
+    const btn = document.getElementById("searchBtn");
+    btn.disabled = true;
+    btn.textContent = "Searching…";
+    showStatus("Scraping LinkedIn & Indeed — this takes 15–30 seconds…", "info");
+    document.getElementById("resultsSection").classList.add("hidden");
+
+    try {
+      const res  = await fetch("/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keywords, location }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) { showStatus("Error: " + data.error, "error"); return; }
+
+      allJobs = data.jobs;
+      applyFilters();
+
+      const hidden = data.total - data.new;
+      const msg = hidden > 0
+        ? `Found ${data.new} new jobs (${hidden} already seen and hidden).`
+        : `Found ${data.new} new jobs.`;
+      showStatus(msg, data.new === 0 ? "info" : "success");
+      document.getElementById("resultsSection").classList.remove("hidden");
+    } catch (e) {
+      showStatus("Network error — is the server running?", "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Search";
+    }
+  }
+
+  // ── Filters ────────────────────────────────────────────────────────────────
+  function applyFilters() {
+    const lang   = document.getElementById("filterLang").value.toLowerCase().trim();
+    const minSal = parseFloat(document.getElementById("filterSalary").value) || 0;
+
+    filteredJobs = allJobs.filter(j => {
+      if (lang   && !j.languages.toLowerCase().includes(lang)) return false;
+      if (minSal && (j.salary_min || 0) < minSal)             return false;
+      return true;
+    });
+
+    renderTable();
+  }
+
+  // ── Render ─────────────────────────────────────────────────────────────────
+  function renderTable() {
+    const tbody = document.getElementById("tableBody");
+    const n = filteredJobs.length;
+    document.getElementById("count").textContent = n + (n === 1 ? " job" : " jobs");
+
+    if (n === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="empty">No jobs match the current filters.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filteredJobs.map(j => `
+      <tr>
+        <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a></td>
+        <td>${esc(j.company)}</td>
+        <td>${esc(j.location)}</td>
+        <td>${esc(j.salary)}</td>
+        <td>${esc(j.languages)}</td>
+        <td>${esc(j.date_posted)}</td>
+        <td><span class="badge badge-${esc(j.site)}">${esc(j.site)}</span></td>
+      </tr>`).join("");
+  }
+
+  // ── Export ─────────────────────────────────────────────────────────────────
+  async function exportCsv() {
+    if (!filteredJobs.length) return;
+    const res  = await fetch("/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(filteredJobs),
+    });
+    const blob = await res.blob();
+    const url  = URL.createObjectURL(blob);
+    const a    = Object.assign(document.createElement("a"), {
+      href: url,
+      download: "jobs_" + new Date().toISOString().slice(0, 10) + ".csv",
+    });
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // ── Reset ──────────────────────────────────────────────────────────────────
+  async function resetSeen() {
+    if (!confirm("Clear all seen-job history?\nFuture searches will show all jobs again.")) return;
+    await fetch("/reset", { method: "POST" });
+    showStatus("Seen-job history cleared.", "success");
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────────────
+  function showStatus(msg, type) {
+    const el = document.getElementById("status");
+    el.textContent = msg;
+    el.className = "status " + type;
+  }
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // Enter key triggers search
+  ["keywords", "location"].forEach(id =>
+    document.getElementById(id).addEventListener("keydown", e => {
+      if (e.key === "Enter") doSearch();
+    })
+  );
+</script>
+</body>
+</html>
